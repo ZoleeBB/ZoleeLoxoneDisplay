@@ -9,12 +9,17 @@
 #include <strings.h>
 #include <unistd.h>
 
-#define API "https://api.github.com/repos/ZoleeBB/ZoleeEnergyFlowDisplay/releases/latest"
+#define GH_API "https://api.github.com/repos/ZoleeBB/ZoleeEnergyFlowDisplay/releases/latest"
+#define ENERGY_WEB "https://zolee.hu/firmware/energy-flow/"
+#define DISPLAY_WEB "https://zolee.hu/firmware/loxone-display/"
+typedef enum { ENERGY_GH, ENERGY_HOSTED, DISPLAY_HOSTED } source_t;
 #define URL_CAP 2304
 #define RELEASE_LIMIT (256*1024)
 atomic_uint tone_done_bytes, tone_total_bytes;
 
-static bool allowed(const char *url) {
+static bool allowed(source_t source, const char *url) {
+    if(source==ENERGY_HOSTED) return !strncmp(url,ENERGY_WEB,sizeof(ENERGY_WEB)-1);
+    if(source==DISPLAY_HOSTED) return !strcmp(url,DISPLAY_WEB "stable.json");
     static const char *const hosts[]={"https://github.com/","https://api.github.com/",
         "https://release-assets.githubusercontent.com/","https://objects.githubusercontent.com/"};
     for(unsigned i=0;i<sizeof(hosts)/sizeof(*hosts);++i)
@@ -29,16 +34,17 @@ static esp_err_t on_header(esp_http_client_event_t *event) {
     return ESP_OK;
 }
 /* Only the ZIP is written to SD. JSON/checksums use independently bounded transient buffers. */
-static bool fetch(const char *url,size_t limit,char **text,FILE *file,size_t expected) {
+static bool fetch(source_t source,const char *url,size_t limit,char **text,FILE *file,size_t expected,bool *unavailable) {
+    if(unavailable) *unavailable=false;
     char *current=malloc(URL_CAP),*next=malloc(URL_CAP),*body=NULL;
     uint8_t *buf=malloc(4096);
     bool ok=false;
     if(!current || !next || !buf || strlen(url)>=URL_CAP) goto done;
     strcpy(current,url);
-    for(unsigned hop=0;hop<5 && allowed(current);++hop) {
+    for(unsigned hop=0;hop<5 && allowed(source,current);++hop) {
         next[0]=0;
         const esp_http_client_config_t cfg={.url=current,.crt_bundle_attach=esp_crt_bundle_attach,
-            .timeout_ms=12000,.buffer_size=4096,.buffer_size_tx=URL_CAP+256,
+            .timeout_ms=source==DISPLAY_HOSTED?4000:12000,.buffer_size=4096,.buffer_size_tx=URL_CAP+256,
             .disable_auto_redirect=true,.event_handler=on_header,.user_data=next,
             .user_agent="ZoleeLoxoneDisplay-ringtones"};
         esp_http_client_handle_t c=esp_http_client_init(&cfg);
@@ -47,9 +53,10 @@ static bool fetch(const char *url,size_t limit,char **text,FILE *file,size_t exp
         int status=opened?esp_http_client_get_status_code(c):0;
         if(status==301 || status==302 || status==303 || status==307 || status==308) {
             esp_http_client_cleanup(c);
-            if(!*next || !allowed(next)) break;
+            if(source!=ENERGY_GH || !*next || !allowed(source,next)) break;
             strcpy(current,next);continue;
         }
+        if(unavailable) *unavailable=status==0 || status==404 || status==410 || status>=500;
         int64_t length=opened?esp_http_client_get_content_length(c):0;
         bool stream=status==200 && (length<=0 || (uint64_t)length<=limit);
         size_t used=0,cap=0;
@@ -86,6 +93,9 @@ static bool fetch(const char *url,size_t limit,char **text,FILE *file,size_t exp
 done:
     free(buf);free(body);free(next);free(current);return ok;
 }
+bool zld_fetch_release_feed(char **json) {
+    return json && fetch(DISPLAY_HOSTED,DISPLAY_WEB "stable.json",16384,json,NULL,0,NULL);
+}
 static bool stable(const char *tag) {
     if(!tag || tag[0]!='v' || strlen(tag)>31) return false;
     const char *p=tag+1;
@@ -99,15 +109,18 @@ static bool stable(const char *tag) {
     return !*p;
 }
 static const char *field(const cJSON *o,const char *k) {return cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o,k));}
-bool tone_release_info(const char *json,char tag[32],size_t *size) {
+static const char *release_base(source_t source) {
+    return source==ENERGY_HOSTED ? ENERGY_WEB "releases" : TONE_ORIGIN "/download";
+}
+static bool tone_release_info(const char *json,source_t source,char tag[32],size_t *size) {
     cJSON *doc=cJSON_Parse(json),*assets=cJSON_GetObjectItemCaseSensitive(doc,"assets");
     const char *v=field(doc,"tag_name");
     bool zip=false,sums=false;
     if(!stable(v) || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(doc,"draft")) ||
        !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(doc,"prerelease")) || !cJSON_IsArray(assets)) goto done;
     char name[112],url[256],sumurl[256];snprintf(name,sizeof(name),"ZoleeEnergyFlowDisplay-%s-ringtones.zip",v);
-    snprintf(url,sizeof(url),TONE_ORIGIN "/download/%s/%s",v,name);
-    snprintf(sumurl,sizeof(sumurl),TONE_ORIGIN "/download/%s/SHA256SUMS.txt",v);
+    snprintf(url,sizeof(url),"%s/%s/%s",release_base(source),v,name);
+    snprintf(sumurl,sizeof(sumurl),"%s/%s/SHA256SUMS.txt",release_base(source),v);
     const cJSON *item;
     cJSON_ArrayForEach(item,assets) {
         const char *n=field(item,"name"),*u=field(item,"browser_download_url"),*s=field(item,"state");
@@ -148,12 +161,19 @@ bool tone_source_download(unsigned *reason) {
     char *body=NULL;
     size_t bytes=0;bool ok=false;
     *reason=TONE_NETWORK;
-    if(!fetch(API,RELEASE_LIMIT,&body,NULL,0) || !tone_release_info(body,tag,&bytes)) goto done;
+    source_t source=ENERGY_HOSTED;
+    bool unavailable;
+    if(!fetch(source,ENERGY_WEB "stable.json",RELEASE_LIMIT,&body,NULL,0,&unavailable)) {
+        if(!unavailable) goto done;
+        source=ENERGY_GH;
+        if(!fetch(source,GH_API,RELEASE_LIMIT,&body,NULL,0,NULL)) goto done;
+    }
+    if(!tone_release_info(body,source,tag,&bytes)) goto done;
     free(body);body=NULL;
     snprintf(name,sizeof(name),"ZoleeEnergyFlowDisplay-%s-ringtones.zip",tag);
-    snprintf(url,sizeof(url),TONE_ORIGIN "/download/%s/SHA256SUMS.txt",tag);
+    snprintf(url,sizeof(url),"%s/%s/SHA256SUMS.txt",release_base(source),tag);
     *reason=TONE_CHECKSUM;
-    if(!fetch(url,16384,&body,NULL,0) || !tone_checksum(body,name,digest)) goto done;
+    if(!fetch(source,url,16384,&body,NULL,0,NULL) || !tone_checksum(body,name,digest)) goto done;
     free(body);body=NULL;
     if(tone_current_verified(digest)) {
         *reason=TONE_WRITE;ok=tone_set_version(tag,digest);goto done;
@@ -161,10 +181,10 @@ bool tone_source_download(unsigned *reason) {
     *reason=TONE_WRITE;
     if(!tone_prepare()) goto done;
     atomic_store(&tone_total_bytes,(unsigned)bytes);
-    snprintf(url,sizeof(url),TONE_ORIGIN "/download/%s/%s",tag,name);
+    snprintf(url,sizeof(url),"%s/%s/%s",release_base(source),tag,name);
     FILE *f=fopen(TONE_ARCHIVE_PATH,"wb"); if(!f) goto done;
     *reason=TONE_NETWORK;
-    ok=fetch(url,TONE_ZIP_LIMIT,NULL,f,bytes);
+    ok=fetch(source,url,TONE_ZIP_LIMIT,NULL,f,bytes,NULL);
     if(fclose(f)) ok=false;
     if(ok) {
         *reason=TONE_ARCHIVE;

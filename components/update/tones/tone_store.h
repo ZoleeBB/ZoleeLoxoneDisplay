@@ -21,5 +21,4 @@ cJSON *tone_list(char version[32]);
 enum { TONE_CHECK, TONE_NETWORK, TONE_CHECKSUM, TONE_ARCHIVE, TONE_WRITE, TONE_DONE };
 extern atomic_uint tone_done_bytes, tone_total_bytes;
 bool tone_source_download(unsigned *reason);
-bool tone_release_info(const char *json, char tag[32], size_t *size);
 bool tone_checksum(const char *list,const char *name,char sha[65]);

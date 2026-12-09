@@ -1,6 +1,10 @@
 #include "zld_update.c"
 
-static bool authorize(httpd_req_t *r, bool write) { return true; }
+static bool denial;
+static bool authorize(httpd_req_t *r, bool write) {
+    if (denial) { httpd_resp_set_status(r,"403 Forbidden"); return false; }
+    return true;
+}
 static void digest(const void *data, size_t n, char hex[65]) {
     uint8_t raw[32]; SHA256(data,n,raw); hex_digest(raw,hex);
 }
@@ -60,6 +64,12 @@ int main(int argc, char **argv) {
     digest(second,strlen(second),gen2);
     httpd_req_t r=request(first,strlen(first),ZLD_GENERATION);
     r.target="31570-rev1"; response(prepare,&r,"400");
+    r=request("",0,ZLD_GENERATION); response(info,&r,"200");
+    assert(strstr(r.response,"\"version\":\"v4.0.0\""));
+    r=request("",0,ZLD_GENERATION); response(release_info,&r,"200");
+    assert(strstr(r.response,"v4.0.1") && !test_switched);
+    denial=true; r=request("",0,ZLD_GENERATION); response(release_info,&r,"403"); denial=false;
+    test_feed_offline=true; r=request("",0,ZLD_GENERATION); response(release_info,&r,"503"); test_feed_offline=false;
     r=request(first,strlen(first),ZLD_GENERATION); response(prepare,&r,"200");
     assert(!strcmp(r.response,"0\n"));
     r=request("X",1,ZLD_GENERATION); r.index="0"; response(asset,&r,"400");
@@ -70,12 +80,17 @@ int main(int argc, char **argv) {
     assert(unlink(path)==0);
     test_bad_remote=true;
     r=request("",0,ZLD_GENERATION); response(fetch_card,&r,"202");
-    assert(test_download_count==2 && !zld_assets_ready() && atomic_load(&cloud_state)==CLOUD_ERROR);
+    assert(test_download_count==2 && !test_legacy_count && !zld_assets_ready() && atomic_load(&cloud_state)==CLOUD_ERROR);
     test_bad_remote=false;
     r=request("",0,ZLD_GENERATION); response(fetch_card,&r,"202");
     assert(test_download_count==3 && zld_assets_ready() && atomic_load(&cloud_state)==CLOUD_OK);
     r=request("",0,ZLD_GENERATION); response(fetch_card,&r,"202");
-    assert(test_download_count==3);
+    assert(test_download_count==3 && !test_legacy_count);
+    assert(zld_asset_path("icons/a.png",path,sizeof(path)) && !unlink(path));
+    test_host_unavailable=true;
+    r=request("",0,ZLD_GENERATION); response(fetch_card,&r,"202");
+    assert(test_download_count==5 && test_legacy_count==1 && zld_assets_ready());
+    test_host_unavailable=false;
     r=request(second,strlen(second),gen2); response(prepare,&r,"200"); assert(!strcmp(r.response,"1\n"));
     r=request("BBBB",4,gen2); r.available=2; r.index="1"; response(asset,&r,"503");
     r=request("",0,gen2); response(seed,&r,"409"); assert(zld_assets_ready());

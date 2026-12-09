@@ -27,7 +27,10 @@ progress {display:block;width:100%;accent-color:#b5d998;margin:12px 0} #result {
 <section>
 <h2>Telepítőcsomag</h2>
 <p>A firmware és a hozzá tartozó SD-fájlok egyetlen .zld csomagban érhetők el. Első üzembe helyezéskor használd a kijelzőre írt firmware-rel együtt kiadott csomagot.</p>
-<a id="release" hidden>A legfrissebb .zld csomag letöltése számítógépre ↗</a>
+<button id="checkRelease" disabled>Kiadás keresése a zolee.hu-n</button>
+<p id="releaseStatus" role="status" aria-live="polite"></p>
+<a id="release" rel="noreferrer" hidden>A megfelelő .zld csomag letöltése ↗</a>
+<a id="legacyRelease" rel="noreferrer" hidden>Átmeneti GitHub-letöltés ↗</a>
 </section>
 <section>
 <h2>SD-kártya és firmware</h2>
@@ -52,6 +55,7 @@ function buttons() {
   const locked = busy || !device || device.cloudState === 1;
   $('download').disabled = locked || !device.remote;
   $('file').disabled = locked;
+  $('checkRelease').disabled = locked;
   $('seed').disabled = locked || !pack || pack.generation !== device.generation;
   $('flash').disabled = locked || !pack;
 }
@@ -60,11 +64,8 @@ async function loadInfo() {
   if (!response.ok) throw Error('Az eszköz adatai nem érhetők el.');
   device = await response.json();
   $('device').textContent = 'Waveshare ' + device.sku + ' · ' + device.silicon + ' · ' +
-    (device.ready ? 'A képcsomag telepítve' : 'A képcsomag telepítésre vagy javításra vár');
-  const link = $('release');
-  link.href = 'https://github.com/ZoleeBB/ZoleeLoxoneDisplay/releases/latest/download/ZoleeLoxoneDisplay-' +
-    device.sku + '-' + device.silicon + '.zld';
-  link.hidden = false;
+    (device.ready ? 'A képcsomag telepítve' : 'A képcsomag telepítésre vagy javításra vár') +
+    (device.version ? ' · ' + device.version : '');
   const status = $('remoteStatus');
   window.clearTimeout(polling);
   if (device.cloudState === 1) {
@@ -77,6 +78,66 @@ async function loadInfo() {
   else if (!device.remote) status.textContent = 'Ehhez a buildhez válaszd a helyi .zld csomagot.';
   buttons();
 }
+const feedRoot = 'https://zolee.hu/firmware/loxone-display/releases/';
+const stableVersion = /^v(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
+function compareVersion(a, b) {
+  const versions = [a, b].map(v => typeof v === 'string' && v.trim() === v && stableVersion.exec(v));
+  if (versions.some(v => !v)) return null;
+  for (let i = 1; i < 4; i++) {
+    if (+versions[0][i] !== +versions[1][i]) return Math.sign(+versions[0][i] - +versions[1][i]);
+  }
+  return 0;
+}
+function packageName(target) {
+  if (!['31416', '31570'].includes(target.sku) || !['rev1', 'rev3'].includes(target.silicon))
+    throw Error('A kijelző hardverváltozata nem azonosítható.');
+  return 'ZoleeLoxoneDisplay-' + target.sku + '-' + target.silicon + '.zld';
+}
+function selectRelease(data, target) {
+  const tag = data?.tag_name;
+  if (typeof tag !== 'string' || tag.trim() !== tag || !stableVersion.test(tag) || data.draft !== false ||
+      data.prerelease !== false || !Array.isArray(data.assets))
+    throw Error('Érvénytelen kiadási jegyzék.');
+  const name = packageName(target);
+  const hits = data.assets.filter(asset => asset?.name === name);
+  if (hits.length !== 1) throw Error('Nincs egyértelmű telepítőcsomag ehhez a kijelzőhöz.');
+  const asset = hits[0];
+  const url = feedRoot + tag + '/' + name;
+  if (asset.browser_download_url !== url || asset.state !== 'uploaded' || !Number.isSafeInteger(asset.size) ||
+      asset.size < 12 || asset.size > 64*1024*1024 || typeof asset.digest !== 'string' ||
+      !/^sha256:[a-f0-9]{64}$/.test(asset.digest))
+    throw Error('A kiadási jegyzékben szereplő csomag érvénytelen.');
+  return {tag, url};
+}
+$('checkRelease').onclick = async () => {
+  if (busy || !device) return;
+  busy = true; buttons();
+  const status = $('releaseStatus'), link = $('release'), legacy = $('legacyRelease');
+  link.hidden = true; legacy.hidden = true;
+  status.textContent = 'Kiadás keresése…';
+  try {
+    const response = await fetch('/update/release', {
+      method:'POST', cache:'no-store', headers:{'X-Panel-Request':'1'}
+    });
+    if (response.status === 503) {
+      legacy.href = 'https://github.com/ZoleeBB/ZoleeLoxoneDisplay/releases/latest/download/' + packageName(device);
+      legacy.hidden = false;
+      throw Error('A zolee.hu most nem érhető el. A helyi .zld telepítés továbbra is használható.');
+    }
+    if (!response.ok) throw Error(await response.text() || 'A kiadások nem ellenőrizhetők.');
+    const release = selectRelease(await response.json(), device);
+    const cmp = compareVersion(release.tag, device.version);
+    status.textContent = cmp === 0 ? 'Már a legfrissebb stabil kiadás fut (' + release.tag + ').' :
+      cmp === -1 ? 'A futó firmware újabb, mint a közzétett stabil kiadás (' + release.tag + ').' :
+      (cmp === 1 ? 'Új stabil kiadás: ' : 'Közzétett stabil kiadás: ') + release.tag +
+      '. Letöltés után a helyi .zld telepítést használd.';
+    if (cmp !== 0 && cmp !== -1) {
+      link.href = release.url;
+      link.hidden = false;
+    }
+  } catch (e) { status.textContent = e.message; }
+  finally { busy = false; buttons(); }
+};
 async function openPack(file, target) {
   if (!file || file.size < 12 || await read(file, 0, 8) !== 'ZLDPAK1\n') throw Error('Ismeretlen csomagformátum.');
   const n = new DataView(await file.slice(8,12).arrayBuffer()).getUint32(0,true);

@@ -10,17 +10,17 @@ A webes profil olvasásánál, mentésekor és a firmware aktiválása előtt a 
 
 ## Első képcsomag
 
-1. Kattints a **Képcsomag letöltése az SD-kártyára** gombra. Az internetkapcsolattal rendelkező kijelző a saját firmware-éhez tartozó Git-commitból tölti le a hiányzó fájlokat. A böngésző mutatja a haladást, a letöltés a lap bezárása után is folytatódik.
+1. Kattints a **Képcsomag letöltése az SD-kártyára** gombra. Az internetkapcsolattal rendelkező kijelző a zolee.hu-ról, a saját firmware-éhez tartozó Git-commit alapján tölti le a hiányzó fájlokat. A böngésző mutatja a haladást, a letöltés a lap bezárása után is folytatódik.
 2. Amikor a képcsomag használatra kész, térj vissza a beállításokhoz. A beállított oldalak újraindítás nélkül is megjelenhetnek.
 3. Ha az eszköz nem éri el a GitHubot, töltsd le **a telepített USB-képpel együtt kiadott** `.zld` fájlt a számítógépre. Válaszd ki a frissítési oldalon, majd kattints a **Képcsomag telepítése** gombra. Ez az út csak helyi hálózati elérést igényel a kijelzőhöz.
 
-Az online telepítés a firmware-be mentett Git-azonosítót használja. Saját, még közzé nem tett módosításokhoz a helyi fordításból készült csomag illik. Minden képet a firmware-be fordított SHA-256-jegyzék alapján ellenőriz a panel.
+Az online telepítés a firmware-be mentett Git-azonosítót használja. Ha a commit képei még nincsenek a zolee.hu-n vagy a tárhely nem érhető el, az átállás alatt a korábbi nyilvános GitHub-forrást is megpróbálja. Hibás vagy sérült tartalmat egyik forrásból sem telepít. Saját, még közzé nem tett módosításokhoz a helyi fordításból készült csomag illik. Minden képet a firmware-be fordított SHA-256-jegyzék alapján ellenőriz a panel.
 
 ## Frissítés új verzióra
 
 A kiadásokban és az Actions build letölthető mellékletei között szerepel a hardverhez tartozó `ZoleeLoxoneDisplay-<SKU>-<szilícium>.zld` fájl. A csomag neve például `ZoleeLoxoneDisplay-31416-rev1.zld`. A saját változatodat a frissítési oldal tetején látod.
 
-1. Válaszd ki a megfelelő `.zld` fájlt, majd kattints a **Firmware és képek frissítése** gombra.
+1. A **Kiadás keresése a zolee.hu-n** gomb a kijelzőről ellenőrzi a stabil kiadást, és új verzió esetén a megfelelő hardverhez tartozó letöltést mutatja. Töltsd le a `.zld` fájlt, válaszd ki, majd kattints a **Firmware és képek frissítése** gombra. A készülék nem indít önálló telepítést. Az átállás idején a meglévő GitHub Release és a helyi fájl kiválasztása is megmarad.
 2. A panel összeveti a csomagot a kártyával. A böngésző kizárólag az eltérő vagy hiányzó SD-fájlokat küldi el. A feltöltés sorrendjét és a fájlok számát az oldal jelzi.
 3. A firmware az inaktív alkalmazáspartícióra kerül. A panel a teljes firmware SHA-256-át, az ESP-képet, a projektazonosítót, a hardverváltozatot, a képjegyzéket és a kártyán lévő fájlokat ellenőrzi, mielőtt aktiválja az új verziót.
 4. Sikeres telepítés után a kijelző újraindul. Az új alkalmazás ismét ellenőrzi a szükséges SD-fájlokat. A sikertelen próbaindításkor a rendszer visszaállhat a korábbi firmware-re.
@@ -39,3 +39,11 @@ python3 -m unittest discover -s tests -p test_update.py -v
 ```
 
 [A négy firmware-változat fordítása és az első USB-telepítés](hardver-es-forditas.md)
+
+
+## Kiadás és átállás
+
+- A stabil `vMAJOR.MINOR.PATCH` címkék GitHub Release-e megmarad. A gyártáskor összeállított négy `.zld` és négy USB-kép a zolee.hu-ra is átkerül. A webes változatjegyzék címe: `https://zolee.hu/firmware/loxone-display/stable.json`; a csomagok címe kiadásonként változatlan.
+- A kiadási folyamat a címkézett commit `sdcard/` fájljait külön `ZoleeLoxoneDisplay-sdcard.tar.gz` archívumban és SHA-256-jegyzékkel adja át a tükörnek. A képek commitonként érhetők el a `/firmware/loxone-display/commits/<commit>/sdcard/` útvonal alatt. Köztes fejlesztői buildhez marad a helyi `.zld` telepítés.
+- A webhely központilag tükrözi a kiadásokat. Az opcionális, kizárólag a ZoleeHU workflow indítására jogosult `ZOLEE_OTA_DISPATCH_TOKEN` csak a GitHub Actions kiadásában használható; kijelzőre nem kerül. Nélküle az ütemezett tükrözés végzi az átvételt.
+- Mielőtt a repó láthatósága változik, az új firmware-t és egy valódi panel első kártyatelepítését, a következő stabil kiadás lekérését, a hangcsomagot és a megszakított frissítés folytatását is ellenőrizni kell. Az új változatot a régi készülékek egyszeri, helyi `.zld` frissítéssel is megkaphatják.

@@ -30,3 +30,6 @@ esp_err_t zld_update_register(httpd_handle_t server, zld_update_authorize_t auth
 #ifdef __cplusplus
 }
 #endif
+
+/* Fetch the public stable firmware manifest over TLS; caller frees *json. */
+bool zld_fetch_release_feed(char **json);

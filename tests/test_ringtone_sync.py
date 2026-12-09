@@ -74,12 +74,17 @@ class RingtoneSync(unittest.TestCase):
             (work/"release.json").write_text(json.dumps({"draft":False,"prerelease":False,"tag_name":"v4.0.0",
                 "assets":[{"name":k,"size":p.stat().st_size,"state":"uploaded","browser_download_url":base+k}
                           for k,p in [(name,bundle),("SHA256SUMS.txt",sums)]]}))
+            (work / "host-release.json").write_text((work / "release.json").read_text().replace(
+                base, "https://zolee.hu/firmware/energy-flow/releases/v4.0.0/"))
+            (work / "display-release.json").write_text('{"tag_name":"v1.0.1"}')
             release_fixture = os.environ.get("ZLD_TEST_UPSTREAM_RELEASE")
             sums_fixture = os.environ.get("ZLD_TEST_UPSTREAM_CHECKSUMS")
             if release_fixture and sums_fixture:
                 shutil.copy(release_fixture, work / "release.json")
                 shutil.copy(sums_fixture, sums)
             subprocess.run([str(binary),"local",str(len(sounds)),selected],cwd=work,check=True)
+            shutil.rmtree(work / "card")
+            subprocess.run([str(binary),"hosted",str(len(sounds)),selected],cwd=work,check=True)
             shutil.rmtree(work / "card")
             for mode in ("install","reload"):
                 subprocess.run([str(binary),mode,str(len(sounds)),selected],cwd=work,check=True)

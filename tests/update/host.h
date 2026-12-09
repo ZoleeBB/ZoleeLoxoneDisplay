@@ -64,8 +64,8 @@ const char _binary_update_html_start[] = "";
 
 typedef int esp_ota_handle_t;
 typedef struct { size_t size; } esp_partition_t;
-typedef struct { char project_name[32]; } esp_app_desc_t;
-static const esp_app_desc_t test_app = {"test-app"};
+typedef struct { char project_name[32], version[32]; } esp_app_desc_t;
+static const esp_app_desc_t test_app = {"test-app", "v4.0.0"};
 static const esp_partition_t test_part = {16384};
 static unsigned char test_flash[16384];
 static size_t test_wrote;
@@ -111,20 +111,28 @@ typedef struct {
 #define HTTP_EVENT_ON_DATA 1
 #define esp_crt_bundle_attach NULL
 static esp_http_client_config_t test_client;
-static unsigned test_download_count;
-static bool test_bad_remote;
+static unsigned test_download_count, test_legacy_count;
+static bool test_bad_remote, test_host_unavailable, test_legacy_url, test_feed_offline;
+bool zld_fetch_release_feed(char **json) {
+    if (test_feed_offline) return false;
+    *json = strdup("{\"tag_name\":\"v4.0.1\",\"assets\":[]}");
+    return *json != NULL;
+}
 static void *esp_http_client_init(const esp_http_client_config_t *cfg) { test_client=*cfg; return &test_client; }
 static int esp_http_client_set_url(void *c,const char *url) {
-    assert(strstr(url,"raw.githubusercontent.com/ZoleeBB/ZoleeLoxoneDisplay/" ZLD_SOURCE_REV "/sdcard/icons/a.png"));
+    test_legacy_url = !strcmp(url, "https://raw.githubusercontent.com/ZoleeBB/ZoleeLoxoneDisplay/" ZLD_SOURCE_REV "/sdcard/icons/a.png");
+    assert(test_legacy_url || !strcmp(url, "https://zolee.hu/firmware/loxone-display/commits/" ZLD_SOURCE_REV "/sdcard/icons/a.png"));
     return 0;
 }
 static int esp_http_client_perform(void *c) {
     ++test_download_count;
+    if (test_legacy_url) ++test_legacy_count;
+    if (test_host_unavailable && !test_legacy_url) return ESP_OK;
     esp_http_client_event_t event={.event_id=HTTP_EVENT_ON_DATA,.data_len=1,
         .data=test_bad_remote?"X":"A",.user_data=test_client.user_data};
     return test_client.event_handler(&event);
 }
-#define esp_http_client_get_status_code(c) (200)
+#define esp_http_client_get_status_code(c) (test_host_unavailable && !test_legacy_url ? 404 : 200)
 #define esp_http_client_cleanup(c) ((void)0)
 #define pdMS_TO_TICKS(ms) (ms)
 #define vTaskDelay(t) ((void)0)

@@ -368,18 +368,38 @@ static esp_err_t page(httpd_req_t *req)
 static esp_err_t info(httpd_req_t *req)
 {
     if (!permitted(req, false)) return ESP_OK;
-    char result[320];
+    char result[384], version[sizeof(esp_app_get_description()->version)] = {0};
+    const char *raw = esp_app_get_description()->version;
+    for (size_t i = 0; i + 1 < sizeof(version) && raw[i]; ++i) {
+        unsigned char c = raw[i];
+        version[i] = c < 128 && (isalnum(c) || strchr(".+-_", c)) ? c : '_';
+    }
     snprintf(result, sizeof(result),
         "{\"sku\":\"" STR(BOARD_SKU) "\",\"silicon\":\"" BOARD_SILICON
         "\",\"generation\":\"" ZLD_GENERATION "\",\"ready\":%s,\"remote\":%s,"
-        "\"cloudState\":%d,\"position\":%u,\"count\":%u}",
+        "\"cloudState\":%d,\"position\":%u,\"count\":%u,\"version\":\"%s\"}",
         zld_assets_ready() ? "true" : "false", sizeof(ZLD_SOURCE_REV) == 41 ? "true" : "false",
-        atomic_load(&cloud_state), atomic_load(&cloud_position), (unsigned)ACTIVE_COUNT);
+        atomic_load(&cloud_state), atomic_load(&cloud_position), (unsigned)ACTIVE_COUNT, version);
     httpd_resp_set_type(req, "application/json");
     /* Also ensures the compatibility record is part of every linked image. */
     httpd_resp_set_hdr(req, "X-Running-Bundle", running_marker);
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, result);
+}
+
+/* Only the fixed, TLS-verified website is queried. This returns metadata;
+ * partition selection and writes still use the existing confirmed .zld flow. */
+static esp_err_t release_info(httpd_req_t *req)
+{
+    if (!permitted(req, true)) return ESP_OK;
+    char *json = NULL;
+    if (!zld_fetch_release_feed(&json))
+        return fail(req, "503 Service Unavailable", "A zolee.hu kiadási jegyzéke nem érhető el.");
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t sent = httpd_resp_sendstr(req, json);
+    free(json);
+    return sent;
 }
 
 static bool report_missing(const asset_entry_t *entry, unsigned i, void *arg)
@@ -443,21 +463,31 @@ static esp_err_t remote_event(esp_http_client_event_t *event)
     return ESP_OK;
 }
 
-static bool download_entry(esp_http_client_handle_t client, download_t *transfer, const asset_entry_t *entry)
+#define ZLD_HOST_ROOT "https://zolee.hu/firmware/loxone-display/"
+
+static bool download_entry_at(esp_http_client_handle_t client, download_t *transfer,
+                              const asset_entry_t *entry, const char *root, bool *unavailable)
 {
     char url[320], hex[65];
     uint8_t raw[32];
-    int n = snprintf(url, sizeof(url),
-        "https://raw.githubusercontent.com/ZoleeBB/ZoleeLoxoneDisplay/" ZLD_SOURCE_REV "/sdcard/%s", entry->name);
+    *unavailable = false;
+    int n = snprintf(url, sizeof(url), "%s" ZLD_SOURCE_REV "/sdcard/%s", root, entry->name);
     if (n < 0 || (size_t)n >= sizeof(url) || esp_http_client_set_url(client, url) != ESP_OK) return false;
     transfer->file = fopen(PART, "wb");
     if (!transfer->file) return false;
     transfer->remaining = entry->size;
     transfer->error = false;
-    bool ok = !mbedtls_sha256_starts(&transfer->hash, 0) && esp_http_client_perform(client) == ESP_OK &&
-        esp_http_client_get_status_code(client) == 200 && !transfer->error && !transfer->remaining &&
+    bool started = !mbedtls_sha256_starts(&transfer->hash, 0);
+    esp_err_t received = started ? esp_http_client_perform(client) : ESP_FAIL;
+    int status = started ? esp_http_client_get_status_code(client) : 0;
+    bool ok = received == ESP_OK && status == 200 && !transfer->error && !transfer->remaining &&
         !mbedtls_sha256_finish(&transfer->hash, raw);
-    if (fclose(transfer->file)) ok = false;
+    /* Never try another origin to hide a wrong hash or truncated HTTP 200. */
+    *unavailable = started && (status == 0 || status == 404 || status == 410 || status >= 500);
+    if (fclose(transfer->file)) {
+        ok = false;
+        *unavailable = false;
+    }
     transfer->file = NULL;
     if (ok) {
         hex_digest(raw, hex);
@@ -467,6 +497,15 @@ static bool download_entry(esp_http_client_handle_t client, download_t *transfer
     return ok;
 }
 
+static bool download_entry(esp_http_client_handle_t client, download_t *transfer, const asset_entry_t *entry)
+{
+    bool unavailable;
+    if (download_entry_at(client, transfer, entry, ZLD_HOST_ROOT "commits/", &unavailable)) return true;
+    if (!unavailable) return false;
+    return download_entry_at(client, transfer, entry,
+        "https://raw.githubusercontent.com/ZoleeBB/ZoleeLoxoneDisplay/", &unavailable);
+}
+
 static void download_card(void *unused)
 {
     (void)unused;
@@ -474,7 +513,7 @@ static void download_card(void *unused)
     mbedtls_sha256_init(&transfer.hash);
     /* Reuse one TLS connection while fetching missing files at the same commit. */
     const esp_http_client_config_t cfg = {
-        .url = "https://raw.githubusercontent.com/",
+        .url = ZLD_HOST_ROOT,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .disable_auto_redirect = true,
         .timeout_ms = 12000,
@@ -642,6 +681,7 @@ esp_err_t zld_update_register(httpd_handle_t server, zld_update_authorize_t auth
     static const httpd_uri_t routes[] = {
         {.uri="/update", .method=HTTP_GET, .handler=page},
         {.uri="/update/info", .method=HTTP_GET, .handler=info},
+        {.uri="/update/release", .method=HTTP_POST, .handler=release_info},
         {.uri="/update/download", .method=HTTP_POST, .handler=fetch_card},
         {.uri="/update/prepare", .method=HTTP_POST, .handler=prepare},
         {.uri="/update/asset", .method=HTTP_POST, .handler=asset},

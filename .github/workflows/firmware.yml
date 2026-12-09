@@ -100,14 +100,35 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
           pattern: ZoleeLoxoneDisplay-*
           merge-multiple: true
+      - name: Package the exact, commit-pinned SD asset tree
+        run: |
+          set -euo pipefail
+          git archive --format=tar HEAD sdcard | gzip -n > dist/ZoleeLoxoneDisplay-sdcard.tar.gz
+          (cd dist && sha256sum ZoleeLoxoneDisplay-sdcard.tar.gz > ZoleeLoxoneDisplay-sdcard-SHA256SUMS.txt)
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes dist/*
+      - name: Request the Zolee.hu mirror to sync the stable release
+        env:
+          GH_TOKEN: ${{ secrets.ZOLEE_OTA_DISPATCH_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Not a stable tag; Zolee.hu mirroring skipped."
+          elif [[ -z "$GH_TOKEN" ]]; then
+            echo "::notice::Zolee.hu mirror uses its scheduled sync; the optional dispatch token is not configured."
+          elif ! gh workflow run firmware-mirror.yml --repo ZoleeBB/ZoleeHU --ref main \
+            -f product=loxone-display -f tag="$TAG"; then
+            echo "::warning::Could not notify the mirror; GitHub Release remains available and scheduled sync will retry."
+          fi

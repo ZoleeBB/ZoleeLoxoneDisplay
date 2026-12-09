@@ -10,13 +10,26 @@
 #include <unistd.h>
 
 struct test_transport { esp_http_client_config_t config; FILE *f; int code; long length,pos; };
-static int network_fault, zip_requests;
+static int network_fault, zip_requests, hosted_manifest, hosted_zip, legacy_manifest;
+static int primary_mode;
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *cfg) {
     struct test_transport *c=calloc(1,sizeof(*c)); assert(c); c->config=*cfg;return c;
 }
 int esp_http_client_open(esp_http_client_handle_t c,int n) {
     const char *u=c->config.url,*file=NULL,*loc=NULL;
-    if(!strcmp(u,"https://api.github.com/repos/ZoleeBB/ZoleeEnergyFlowDisplay/releases/latest")) file="release.json";
+    if(!strcmp(u,"https://zolee.hu/firmware/loxone-display/stable.json")) file="display-release.json";
+    else if(!strcmp(u,"https://zolee.hu/firmware/energy-flow/stable.json")) {
+        hosted_manifest++;
+        if(!primary_mode) {c->code=404;return 0;}
+        file=primary_mode==1?"host-release.json":"release.json";
+    }
+    else if(!strcmp(u,"https://zolee.hu/firmware/energy-flow/releases/v4.0.0/SHA256SUMS.txt")) file="SHA256SUMS.txt";
+    else if(!strcmp(u,"https://zolee.hu/firmware/energy-flow/releases/v4.0.0/ZoleeEnergyFlowDisplay-v4.0.0-ringtones.zip")) {
+        hosted_zip++;file="tones.zip";
+    }
+    else if(!strcmp(u,"https://api.github.com/repos/ZoleeBB/ZoleeEnergyFlowDisplay/releases/latest")) {
+        legacy_manifest++;file="release.json";
+    }
     else if(strstr(u,"/download/v4.0.0/SHA256SUMS.txt")) loc="https://release-assets.githubusercontent.com/sha";
     else if(strstr(u,"/download/v4.0.0/ZoleeEnergyFlowDisplay-v4.0.0-ringtones.zip"))
         loc=network_fault==1?"http://untrusted.invalid/payload":"https://release-assets.githubusercontent.com/zip";
@@ -121,6 +134,17 @@ int main(int argc,char **argv) {
     list_count(1,false);
     assert(!door_ringtone_load("",&size,&status) && size==0);
     assert(!door_ringtone_load("../ring.wav",&size,&status));
+    if(!strcmp(argv[1],"hosted")) {
+        char *feed=NULL;
+        assert(zld_fetch_release_feed(&feed) && !strcmp(feed,"{\"tag_name\":\"v1.0.1\"}"));
+        free(feed);
+        primary_mode=2; /* HTTP 200 with legacy URLs is invalid, not a fallback. */
+        assert(!tone_source_download(&reason) && hosted_manifest==1 && !legacy_manifest && !hosted_zip);
+        primary_mode=1;
+        assert(tone_source_download(&reason) && hosted_manifest==2 && !legacy_manifest && hosted_zip==1);
+        list_count(expected,true);listen(selected);
+        return 0;
+    }
     network_fault=1;assert(!tone_source_download(&reason));assert(zip_requests==0);list_count(1,false);
     network_fault=2;assert(!tone_source_download(&reason));assert(zip_requests==1);list_count(1,false);
     network_fault=0;assert(tone_source_download(&reason));assert(zip_requests==2);
@@ -138,5 +162,6 @@ int main(int argc,char **argv) {
     FILE *sum=fopen("SHA256SUMS.txt","w");assert(sum);
     fprintf(sum,"%064d  ZoleeEnergyFlowDisplay-v4.0.0-ringtones.zip\n",1);fclose(sum);
     assert(!tone_source_download(&reason));assert(zip_requests==4);list_count(expected,true);listen(selected);
+    assert(hosted_manifest==legacy_manifest && hosted_manifest==6);
     puts("Official release shape, TLS redirect allowlist, checksum, WAV, interruption, delta, repair, fallback and native load verified.");
 }
